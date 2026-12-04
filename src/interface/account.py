@@ -31,7 +31,9 @@ class Account(API):
         super().__init__(params, cookie, proxy, *args, **kwargs)
         self.sec_user_id = sec_user_id
         self.api, self.favorite, self.pages = self.check_type(
-            tab, pages or params.max_pages
+            tab,
+            pages,
+            params.max_pages,
         )
         # TODO: 重构数据验证逻辑
         self.latest: date = self.check_latest(latest)
@@ -198,17 +200,22 @@ class Account(API):
             "from_user_page": "1",
         }
 
-    def check_type(self, tab: str, pages: int) -> tuple[str, bool, int]:
+    def check_type(
+        self,
+        tab: str,
+        pages: int | None,
+        max_pages: int | None = None,
+    ) -> tuple[str, bool, int]:
         match tab:
             case "favorite":
-                return self.favorite_api, True, pages
+                return self.favorite_api, True, pages or max_pages or 99999
             case "post":
                 pass
             case _:
                 self.log.warning(
                     _("tab 参数 {tab} 设置错误，程序将使用默认值: post").format(tab=tab)
                 )
-        return self.post_api, False, 99999
+        return self.post_api, False, pages if pages is not None else 99999
 
     def check_earliest(self, date_: str | float | int) -> date:
         return self.check_date(date(2016, 9, 20), self.latest, _("最早"), date_)
