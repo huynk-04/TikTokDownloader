@@ -36,11 +36,13 @@ from ..storage import RecordManager
 from ..tools import (
     Cleaner,
     DownloaderError,
+    ProxySessionPool,
     cookie_dict_to_str,
     cookie_str_to_dict,
     create_client,
     get_ua_sync,
     load_objects_from_external_py,
+    mask_proxy_url,
 )
 from ..translation import _
 
@@ -94,8 +96,8 @@ class Parameter:
         storage_format: str,
         dynamic_cover: bool,
         static_cover: bool,
-        proxy: str | None | dict,
-        proxy_tiktok: str | None | dict,
+        proxy: str | None | dict | list[str],
+        proxy_tiktok: str | None | dict | list[str],
         twc_tiktok: str,
         download: bool,
         max_size: int,
@@ -213,12 +215,17 @@ class Parameter:
         self.__set_browser_info(self.browser_info)
         self.__set_browser_info_tiktok(self.browser_info_tiktok)
 
-        self.proxy: str | None = self.__check_proxy(
+        self.proxy_pool = ProxySessionPool(timeout=self.timeout)
+        self._proxy_idx = 0
+        self._proxy_idx_tiktok = 0
+        self.proxy, self.proxies = self.__check_proxy_list(
             proxy,
             remark=_("抖音"),
             enable=self.douyin_platform,
         )
-        self.proxy_tiktok: str | None = self.__check_proxy_tiktok(proxy_tiktok)
+        self.proxy_tiktok, self.proxies_tiktok = self.__check_proxy_tiktok_list(
+            proxy_tiktok
+        )
         self.client = create_client(
             timeout=self.timeout,
             proxy=self.proxy,
@@ -467,6 +474,59 @@ class Parameter:
         self.logger.info(f"split 参数已设置为 {split}", False)
         return split
 
+    def __check_proxy_tiktok_list(
+        self,
+        proxy: str | None | dict | list[str],
+    ) -> tuple[str | None, list[str]]:
+        return self.__check_proxy_list(
+            proxy,
+            "https://www.tiktok.com/explore",
+            "TikTok",
+            self.tiktok_platform,
+        )
+
+    def __check_proxy_list(
+        self,
+        proxy: str | None | dict | list[str],
+        url="https://www.douyin.com/?recommend=1",
+        remark=_("抖音"),
+        enable=True,
+    ) -> tuple[str | None, list[str]]:
+        if not (enable and proxy):
+            return None, []
+        if isinstance(proxy, (list, tuple)):
+            valid: list[str] = []
+            for item in proxy:
+                if isinstance(item, str) and item.strip():
+                    if checked := self.__check_proxy(
+                        item.strip(),
+                        url=url,
+                        remark=remark,
+                        enable=enable,
+                    ):
+                        valid.append(checked)
+            return (valid[0] if valid else None), valid
+        checked = self.__check_proxy(
+            proxy,
+            url=url,
+            remark=remark,
+            enable=enable,
+        )
+        return checked, ([checked] if checked else [])
+
+    def get_next_proxy(self, tiktok: bool = False) -> str | None:
+        """Return next proxy round-robin when multiple proxies are configured."""
+        pool = self.proxies_tiktok if tiktok else self.proxies
+        if len(pool) <= 1:
+            return None
+        if tiktok:
+            proxy = pool[self._proxy_idx_tiktok % len(pool)]
+            self._proxy_idx_tiktok = (self._proxy_idx_tiktok + 1) % len(pool)
+        else:
+            proxy = pool[self._proxy_idx % len(pool)]
+            self._proxy_idx = (self._proxy_idx + 1) % len(pool)
+        return proxy
+
     def __check_proxy_tiktok(
         self,
         proxy: str | None | dict,
@@ -495,6 +555,7 @@ class Parameter:
                 )
                 if not (proxy := proxy.get("https://")):
                     return None
+            masked = mask_proxy_url(proxy)
             try:
                 response = get(
                     url,
@@ -506,21 +567,21 @@ class Parameter:
                 response.raise_for_status()
                 self.logger.info(
                     _("{remark}代理 {proxy} 测试成功").format(
-                        remark=remark, proxy=proxy
+                        remark=remark, proxy=masked
                     )
                 )
                 return proxy
             except Timeout:
                 self.logger.warning(
                     _("{remark}代理 {proxy} 测试超时").format(
-                        remark=remark, proxy=proxy
+                        remark=remark, proxy=masked
                     )
                 )
                 return None
             except (RequestException,) as e:
                 self.logger.warning(
                     _("{remark}代理 {proxy} 测试失败：{error}").format(
-                        remark=remark, proxy=proxy, error=e
+                        remark=remark, proxy=masked, error=e
                     ),
                 )
                 return None
@@ -882,8 +943,12 @@ class Parameter:
             "cookie_tiktok": self.cookie_str_tiktok or self.cookie_dict_tiktok,
             "dynamic_cover": self.dynamic_cover,
             "static_cover": self.static_cover,
-            "proxy": self.proxy,
-            "proxy_tiktok": self.proxy_tiktok,
+            "proxy": self.proxies if len(self.proxies) > 1 else self.proxy,
+            "proxy_tiktok": (
+                self.proxies_tiktok
+                if len(self.proxies_tiktok) > 1
+                else self.proxy_tiktok
+            ),
             "twc_tiktok": self.twc_tiktok,
             "download": self.download,
             "max_size": self.max_size,
@@ -1006,15 +1071,23 @@ class Parameter:
             if j is not None:
                 self.__CHECK[i](j)
 
-    async def set_proxy(self, proxy: str | None, proxy_tiktok: str | None):
-        if isinstance(proxy, str):
-            self.proxy: str | None = self.__check_proxy(
+    async def set_proxy(
+        self,
+        proxy: str | list[str] | None,
+        proxy_tiktok: str | list[str] | None,
+    ):
+        if isinstance(proxy, (str, list)):
+            self.proxy, self.proxies = self.__check_proxy_list(
                 proxy,
                 remark=_("抖音"),
                 enable=self.douyin_platform,
             )
-        if isinstance(proxy_tiktok, str):
-            self.proxy_tiktok: str | None = self.__check_proxy_tiktok(proxy_tiktok)
+            self._proxy_idx = 0
+        if isinstance(proxy_tiktok, (str, list)):
+            self.proxy_tiktok, self.proxies_tiktok = self.__check_proxy_tiktok_list(
+                proxy_tiktok
+            )
+            self._proxy_idx_tiktok = 0
         await self.close_client()
         self.client = create_client(
             timeout=self.timeout,
@@ -1063,6 +1136,7 @@ class Parameter:
     async def close_client(self) -> None:
         await self.client.close()
         await self.client_tiktok.close()
+        await self.proxy_pool.close_all()
 
     def __generate_folders(self):
         self.compatible()

@@ -50,7 +50,11 @@ class InfoTikTok(APITikTok):
         *args,
         **kwargs,
     ):
-        if d := data_dict.get("userInfo"):
+        if (
+            (d := data_dict.get("userInfo"))
+            and isinstance(d, dict)
+            and d.get("user")
+        ):
             self.append_response(d)
         else:
             self.log.warning(_("获取{text}失败").format(text=self.text))
