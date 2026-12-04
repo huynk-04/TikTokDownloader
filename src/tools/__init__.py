@@ -20,7 +20,10 @@ from .progress import FakeProgress
 from .rename_compatible import RenameCompatible
 from .retry import Retry
 from .session import (
+    ProxySessionPool,
     create_client,
+    get_shared_proxy_pool,
+    mask_proxy_url,
     request_params,
 )
 from .temporary import random_string, timestamp
@@ -46,6 +49,9 @@ __all__ = [
     "get_ua_sync",
     "safe_pop",
     "Retry",
+    "ProxySessionPool",
+    "get_shared_proxy_pool",
+    "mask_proxy_url",
     "request_params",
     "create_client",
     "random_string",

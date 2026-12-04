@@ -1,4 +1,5 @@
 from asyncio import CancelledError, run
+from os import getenv
 from threading import Event, Thread
 from time import sleep
 
@@ -428,12 +429,15 @@ class TikTokDownloader:
             self.run_command = self.parameter.run_command.copy()
         self.parameter.CLEANER.set_rule(TEXT_REPLACEMENT, True)
 
-    async def run(self):
+    async def run(self, server_mode: bool = False):
         self.project_info()
         self.check_config()
         await self.check_settings(
             False,
         )
+        if server_mode or getenv("TTD_SERVER_MODE") == "1":
+            await self.server()
+            return
         if await self.disclaimer():
             await self.main_menu(safe_pop(self.run_command))
 

@@ -1,5 +1,6 @@
 from asyncio import sleep
 from math import log
+from os import getenv
 from random import lognormvariate
 from typing import TYPE_CHECKING
 
@@ -9,12 +10,25 @@ if TYPE_CHECKING:
     from src.tools import ColorfulConsole
 
 
+def _resolve_avg_delay(default: float | int = 6.0) -> float:
+    raw = getenv("TTD_WAIT_AVG")
+    if raw is None or raw == "":
+        return float(default)
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return float(default)
+
+
 def get_wait_time(
     avg_delay: float | int = 6.0,
     sigma: float = 0.5,
 ) -> float:
-    mu = log(avg_delay) - (sigma**2 / 2)
-    return min(33.3, max(1.5, lognormvariate(mu, sigma)))
+    delay = _resolve_avg_delay(avg_delay)
+    if delay <= 0:
+        return 0.0
+    mu = log(delay) - (sigma**2 / 2)
+    return min(33.3, max(min(1.5, delay), lognormvariate(mu, sigma)))
 
 
 async def wait(
@@ -23,14 +37,9 @@ async def wait(
     """
     设置网络请求间隔时间，仅对获取数据生效，不影响下载文件
     """
-    # 随机延时
-    await sleep(
-        get_wait_time(
-            **kwargs,
-        )
-    )
-    # 取消延时
-    # pass
+    delay = get_wait_time(**kwargs)
+    if delay > 0:
+        await sleep(delay)
 
 
 def failure_handling() -> bool:

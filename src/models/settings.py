@@ -84,8 +84,8 @@ class Settings(BaseModel):
     cookie_tiktok: str | dict = ""
     dynamic_cover: bool | None = None
     static_cover: bool | None = None
-    proxy: str | None = None
-    proxy_tiktok: str | None = None
+    proxy: str | list[str] | None = None
+    proxy_tiktok: str | list[str] | None = None
     twc_tiktok: str | None = None
     download: bool | None = None
     max_size: int | None = None

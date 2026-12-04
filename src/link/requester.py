@@ -1,11 +1,14 @@
 from re import compile
+from ssl import SSLError
 from typing import TYPE_CHECKING
 
+from curl_cffi.requests.exceptions import RequestException
+
 from ..custom import IMPERSONATE, wait
-from ..tools import DownloaderError, Retry, capture_error_request
+from ..tools import DownloaderError, Retry, capture_error_request, get_shared_proxy_pool
 
 if TYPE_CHECKING:
-    from curl_cffi.requests import AsyncSession, get, head
+    from curl_cffi.requests import AsyncSession
 
     from ..config import Parameter
 
@@ -28,6 +31,9 @@ class Requester:
         self.log = params.logger
         self.max_retry = params.max_retry
         self.timeout = params.timeout
+        self.proxy_pool = getattr(params, "proxy_pool", None) or get_shared_proxy_pool(
+            timeout=self.timeout
+        )
 
     async def run(
         self,
@@ -67,7 +73,7 @@ class Requester:
             # case True, False:
             #     response = await self.request_url_head(url)
             case True:
-                response = self.request_url_get_proxy(
+                response = await self.request_url_get_proxy(
                     url,
                     proxy,
                 )
@@ -129,19 +135,25 @@ class Requester:
         response.raise_for_status()
         return response
 
-    def request_url_get_proxy(
+    async def request_url_get_proxy(
         self,
         url: str,
         proxy: str,
     ):
-        response = get(
-            url,
-            headers=self.headers,
-            proxy=proxy,
-            impersonate=self.impersonate,
-            allow_redirects=True,
-            verify=False,
+        session = await self.proxy_pool.acquire(
+            proxy,
+            self.impersonate,
             timeout=self.timeout,
         )
-        response.raise_for_status()
-        return response
+        try:
+            response = await session.get(
+                url,
+                headers=self.headers,
+                allow_redirects=True,
+                timeout=self.timeout,
+            )
+            response.raise_for_status()
+            return response
+        except (RequestException, SSLError):
+            await self.proxy_pool.invalidate(proxy, self.impersonate)
+            raise

@@ -4,6 +4,7 @@ from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import RedirectResponse
+from pydantic import BaseModel
 from uvicorn import Config, Server
 
 from ..custom import (
@@ -35,6 +36,7 @@ from ..models import (
     UserSearch,
     VideoSearch,
 )
+from ..tools import mask_proxy_url
 from ..translation import _
 from .main_terminal import TikTok
 
@@ -43,6 +45,10 @@ if TYPE_CHECKING:
     from ..manager import Database
 
 __all__ = ["APIServer"]
+
+
+class ProxyResetRequest(BaseModel):
+    proxy: str
 
 
 def token_dependency(token: str = Header(None)):
@@ -111,6 +117,34 @@ class APIServer(TikTok):
         )
         async def index():
             return RedirectResponse(url=REPOSITORY)
+
+        @self.server.get(
+            "/health",
+            summary="Health check",
+            tags=[_("项目")],
+        )
+        async def handle_health():
+            return {
+                "status": "ok",
+                "proxy_pool_size": self.parameter.proxy_pool.size(),
+                "tiktok_proxies": len(self.parameter.proxies_tiktok),
+                "douyin_proxies": len(self.parameter.proxies),
+            }
+
+        @self.server.post(
+            "/proxy/reset",
+            summary="Reset cached proxy sessions",
+            tags=[_("配置")],
+        )
+        async def handle_proxy_reset(
+            payload: ProxyResetRequest, token: str = Depends(token_dependency)
+        ):
+            closed = await self.parameter.proxy_pool.invalidate(payload.proxy)
+            return {
+                "status": "ok",
+                "closed": closed,
+                "proxy": mask_proxy_url(payload.proxy),
+            }
 
         @self.server.get(
             "/token",

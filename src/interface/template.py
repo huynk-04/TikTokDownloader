@@ -1,7 +1,9 @@
+from ssl import SSLError
 from time import time
 from typing import TYPE_CHECKING, Callable, Coroutine, Type, Union
 
-from curl_cffi.requests import AsyncSession, get, post
+from curl_cffi.requests import AsyncSession
+from curl_cffi.requests.exceptions import RequestException
 from rich.progress import (
     BarColumn,
     Progress,
@@ -16,6 +18,7 @@ from ..tools import (
     Retry,
     capture_error_request,
     cookie_str_to_dict,
+    get_shared_proxy_pool,
 )
 from ..translation import _
 
@@ -85,16 +88,24 @@ class API:
         self.proxy = proxy
         self.max_retry = params.max_retry
         self.timeout = params.timeout
+        self.proxy_pool = getattr(params, "proxy_pool", None) or get_shared_proxy_pool(
+            timeout=self.timeout
+        )
         self.cookie = cookie
         self.client: AsyncSession = params.client
         self.impersonate = params.impersonate
         self.user_agent = params.user_agent
+        self.params = type(self).params.copy()
         self.pages = 99999
         self.cursor = 0
         self.response = []
         self.finished = False
         self.text = ""
         self.set_temp_cookie(cookie)
+        if not self.proxy and callable(
+            next_proxy := getattr(params, "get_next_proxy", None)
+        ):
+            self.proxy = next_proxy(tiktok=isinstance(self, APITikTok))
 
     def set_temp_cookie(self, cookie: str = ""):
         if cookie:
@@ -358,17 +369,23 @@ class API:
             headers,
             **kwargs,
         )
-        response = get(
-            f"{url}?{params}",
-            headers=headers,
-            proxy=self.proxy,
-            impersonate=self.impersonate,
-            allow_redirects=True,
-            verify=False,
+        session = await self.proxy_pool.acquire(
+            self.proxy,
+            self.impersonate,
             timeout=self.timeout,
-            **kwargs,
         )
-        return await self.__return_response(response)
+        try:
+            response = await session.get(
+                f"{url}?{params}",
+                headers=headers,
+                allow_redirects=True,
+                timeout=self.timeout,
+                **kwargs,
+            )
+            return await self.__return_response(response)
+        except (RequestException, SSLError):
+            await self.proxy_pool.invalidate(self.proxy, self.impersonate)
+            raise
 
     @Retry.retry
     @capture_error_request
@@ -402,18 +419,24 @@ class API:
             headers,
             **kwargs,
         )
-        response = post(
-            f"{url}?{params}",
-            data=data,
-            headers=headers,
-            proxy=self.proxy,
-            impersonate=self.impersonate,
-            allow_redirects=True,
-            verify=False,
+        session = await self.proxy_pool.acquire(
+            self.proxy,
+            self.impersonate,
             timeout=self.timeout,
-            **kwargs,
         )
-        return await self.__return_response(response)
+        try:
+            response = await session.post(
+                f"{url}?{params}",
+                data=data,
+                headers=headers,
+                allow_redirects=True,
+                timeout=self.timeout,
+                **kwargs,
+            )
+            return await self.__return_response(response)
+        except (RequestException, SSLError):
+            await self.proxy_pool.invalidate(self.proxy, self.impersonate)
+            raise
 
     async def __return_response(self, response):
         self.log.info(f"Response URL: {response.url}", False)
@@ -604,6 +627,6 @@ class APITikTok(API):
                 data,
                 method,
                 user_agent=self.user_agent_tiktok,
-                ms_token=self.params["msToken"],
+                ms_token=self.params.get("msToken", ""),
             )
         return ""
