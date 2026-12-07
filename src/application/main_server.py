@@ -701,6 +701,84 @@ class APIServer(TikTok):
                 return self.success_response(extract, data[0])
             return self.failed_response(extract)
 
+        @self.server.post(
+            "/tiktok/comment",
+            summary=_("获取 TikTok 作品评论数据"),
+            description=_(
+                dedent("""
+                **参数**:
+
+                - **cookie**: TikTok Cookie；可选参数
+                - **proxy**: 代理；可选参数
+                - **source**: 是否返回原始响应数据；可选参数，默认值：False
+                - **detail_id**: TikTok 作品 ID；必需参数
+                - **pages**: 最大请求次数；可选参数
+                - **cursor**: 可选参数
+                - **count**: 可选参数
+                - **count_reply**: 可选参数
+                - **reply**: 可选参数，默认值：False
+                """)
+            ),
+            tags=["TikTok"],
+            response_model=DataResponse,
+        )
+        async def handle_comment_tiktok(
+            extract: Comment, token: str = Depends(token_dependency)
+        ):
+            data = await self.comment_handle_single_tiktok(
+                extract.detail_id,
+                cookie=extract.cookie,
+                proxy=extract.proxy,
+                source=extract.source,
+                api=True,
+                pages=extract.pages,
+                cursor=extract.cursor,
+                count=extract.count,
+                count_reply=extract.count_reply,
+                reply=extract.reply,
+            )
+            if data is not None:
+                return self.success_response(extract, data)
+            return self.failed_response(extract)
+
+        @self.server.post(
+            "/tiktok/reply",
+            summary=_("获取 TikTok 评论回复数据"),
+            description=_(
+                dedent("""
+                **参数**:
+
+                - **cookie**: TikTok Cookie；可选参数
+                - **proxy**: 代理；可选参数
+                - **source**: 是否返回原始响应数据；可选参数，默认值：False
+                - **detail_id**: TikTok 作品 ID；必需参数
+                - **comment_id**: 评论 ID；必需参数
+                - **pages**: 最大请求次数；可选参数
+                - **cursor**: 可选参数
+                - **count**: 可选参数
+                """)
+            ),
+            tags=["TikTok"],
+            response_model=DataResponse,
+        )
+        async def handle_reply_tiktok(
+            extract: Reply, token: str = Depends(token_dependency)
+        ):
+            data = await self.reply_handle_tiktok(
+                extract.detail_id,
+                extract.comment_id,
+                cookie=extract.cookie,
+                proxy=extract.proxy,
+                pages=extract.pages,
+                cursor=extract.cursor,
+                count=extract.count,
+                source=extract.source,
+                api=True,
+            )
+            if data is not None:
+                return self.success_response(extract, data)
+            return self.failed_response(extract)
+
     async def handle_search(self, extract):
         if isinstance(
             data := await self.deal_search_data(
