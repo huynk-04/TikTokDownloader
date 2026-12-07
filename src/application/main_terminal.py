@@ -16,7 +16,7 @@ from ..interface import (
     Account,
     AccountTikTok,
     Collection,
-    # CommentTikTok,
+    CommentTikTok,
     Collects,
     CollectsDetail,
     CollectsMix,
@@ -34,6 +34,7 @@ from ..interface import (
     Mix,
     MixTikTok,
     Reply,
+    ReplyTikTok,
     Search,
     User,
 )
@@ -48,6 +49,7 @@ from ..models import (
 )
 from ..module import DetailTikTokExtractor, DetailTikTokUnofficial
 from ..storage import RecordManager
+from ..storage.text import BaseTextLogger
 from ..tools import DownloaderError, choose, safe_pop
 from ..translation import _
 
@@ -1339,8 +1341,31 @@ class TikTok:
         cookie: str = None,
         proxy: str = None,
         source: bool = False,
+        api: bool = False,
         **kwargs,
-    ) -> list: ...
+    ) -> list | dict | None:
+        client = CommentTikTok(
+            self.parameter,
+            cookie,
+            proxy,
+            detail_id=detail_id,
+            **kwargs,
+        )
+        data = await client.run()
+        if not client.has_valid_response:
+            return None if api else []
+        if source:
+            return client.build_source_payload() if api else data
+        if api:
+            if not data:
+                return []
+            return await self.extractor.run(
+                data,
+                BaseTextLogger(),
+                type_="comment",
+                tiktok=True,
+            )
+        return await self.save_comment(detail_id, data) if data else []
 
     async def comment_handle(
         self,
@@ -1415,7 +1440,33 @@ class TikTok:
         cookie: str = None,
         proxy: str = None,
         source=False,
-    ): ...
+        api: bool = False,
+    ) -> list | dict | None:
+        client = ReplyTikTok(
+            self.parameter,
+            cookie,
+            proxy,
+            detail_id=detail_id,
+            comment_id=comment_id,
+            pages=pages,
+            cursor=cursor,
+            count=count,
+        )
+        data = await client.run()
+        if not client.has_valid_response:
+            return None if api else []
+        if source:
+            return client.build_source_payload() if api else data
+        if api:
+            if not data:
+                return []
+            return await self.extractor.run(
+                data,
+                BaseTextLogger(),
+                type_="comment",
+                tiktok=True,
+            )
+        return await self.save_comment(detail_id, data) if data else []
 
     async def mix_interactive(
         self,
