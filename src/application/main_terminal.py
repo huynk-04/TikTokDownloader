@@ -551,6 +551,7 @@ class TikTok:
         cookie: str = None,
         proxy: str = None,
         tiktok=False,
+        error_info: dict | None = None,
         *args,
         **kwargs,
     ):
@@ -593,6 +594,7 @@ class TikTok:
             earliest=earliest,
             latest=latest,
             pages=pages,
+            error_info=error_info,
             **kwargs,
         )
         if not any(account_data):
@@ -625,10 +627,11 @@ class TikTok:
         earliest: str = "",
         latest: str = "",
         pages: int = None,
+        error_info: dict | None = None,
         *args,
         **kwargs,
     ):
-        return await Account(
+        client = Account(
             self.parameter,
             cookie,
             proxy,
@@ -638,7 +641,11 @@ class TikTok:
             latest,
             pages,
             **kwargs,
-        ).run()
+        )
+        result = await client.run()
+        if error_info is not None and not any(result[0]):
+            error_info.update(client.get_error_info())
+        return result
 
     async def _get_account_data_tiktok(
         self,
@@ -649,10 +656,11 @@ class TikTok:
         earliest: str = "",
         latest: str = "",
         pages: int = None,
+        error_info: dict | None = None,
         *args,
         **kwargs,
     ):
-        return await AccountTikTok(
+        client = AccountTikTok(
             self.parameter,
             cookie,
             proxy,
@@ -662,7 +670,11 @@ class TikTok:
             latest,
             pages,
             **kwargs,
-        ).run()
+        )
+        result = await client.run()
+        if error_info is not None and not any(result[0]):
+            error_info.update(client.get_error_info())
+        return result
 
     async def get_user_info_data(
         self,
@@ -706,14 +718,19 @@ class TikTok:
         proxy: str = None,
         unique_id: Union[str] = "",
         sec_user_id: Union[str] = "",
+        error_info: dict | None = None,
     ):
-        return await InfoTikTok(
+        client = InfoTikTok(
             self.parameter,
             cookie,
             proxy,
             unique_id,
             sec_user_id,
-        ).run()
+        )
+        data = await client.run()
+        if error_info is not None and not data:
+            error_info.update(client.get_error_info())
+        return data
 
     async def _batch_process_detail(
         self,
@@ -1031,6 +1048,7 @@ class TikTok:
         source=False,
         cookie: str = None,
         proxy: str = None,
+        error_info: dict | None = None,
     ):
         processor = DetailTikTok if tiktok else Detail
         return await self.__handle_detail(
@@ -1042,6 +1060,7 @@ class TikTok:
             source=source,
             cookie=cookie,
             proxy=proxy,
+            error_info=error_info,
         )
 
     async def handle_detail_single(
@@ -1050,13 +1069,18 @@ class TikTok:
         cookie: str,
         proxy: str,
         detail_id: str,
+        error_info: dict | None = None,
     ):
-        return await processor(
+        client = processor(
             self.parameter,
             cookie,
             proxy,
             detail_id,
-        ).run()
+        )
+        data = await client.run()
+        if error_info is not None and not data and hasattr(client, "get_error_info"):
+            error_info.update(client.get_error_info())
+        return data
 
     async def __handle_detail(
         self,
@@ -1068,6 +1092,7 @@ class TikTok:
         source=False,
         cookie: str = None,
         proxy: str = None,
+        error_info: dict | None = None,
     ):
         detail_data = [
             await self.handle_detail_single(
@@ -1075,6 +1100,7 @@ class TikTok:
                 cookie,
                 proxy,
                 i,
+                error_info=error_info,
             )
             for i in ids
         ]

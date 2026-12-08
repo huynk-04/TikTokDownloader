@@ -120,6 +120,60 @@ class AccountTikTok(
             **kwargs,
         )
 
+    def _classify_empty_response(self, data_dict: object) -> bool:
+        if not isinstance(data_dict, dict):
+            self.record_error("rate_limited")
+            return False
+        status_code, status_msg = self.extract_tiktok_status(data_dict)
+        error_code = self.classify_tiktok_status(
+            status_code,
+            not_found_codes=self.USER_NOT_FOUND_CODES,
+            private_codes=self.USER_PRIVATE_CODES,
+        )
+        terminal = error_code in self.TERMINAL_ERROR_CODES
+        self.record_error(error_code, status_code, status_msg, terminal=terminal)
+        return terminal
+
+    def _handle_json_response(self, data_dict: object):
+        if not isinstance(data_dict, dict):
+            self.record_error("rate_limited")
+            return None
+        status_code, status_msg = self.extract_tiktok_status(data_dict)
+        if status_code not in (None, 0):
+            terminal = self._classify_empty_response(data_dict)
+            return data_dict if terminal else None
+        item_list = data_dict.get("itemList")
+        if isinstance(item_list, list) and len(item_list) > 0:
+            self.reset_error_state()
+            return data_dict
+        if self.response and isinstance(item_list, list):
+            return data_dict
+        self.record_error("rate_limited", status_code, status_msg, terminal=False)
+        return None
+
+    def check_response(
+        self,
+        data_dict: dict,
+        data_key: str = "itemList",
+        error_text="",
+        cursor="cursor",
+        has_more="hasMore",
+        *args,
+        **kwargs,
+    ):
+        if isinstance(data_dict, dict) and (d := data_dict.get(data_key)):
+            self.reset_error_state()
+            self.cursor = data_dict.get(cursor, self.cursor)
+            self.append_response(d)
+            self.finished = not data_dict.get(has_more, False)
+        else:
+            if not self.response:
+                self._classify_empty_response(data_dict)
+            self.log.warning(
+                f"Failed to fetch TikTok account items (error_code={self.last_error_code}, status_code={self.last_upstream_status_code})"
+            )
+            self.finished = True
+
     def generate_favorite_params(self) -> dict:
         return self.generate_post_params()
 

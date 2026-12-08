@@ -7,6 +7,9 @@ class DataResponse(BaseModel):
     message: str
     data: dict | list[dict] | None = None
     params: dict | None
+    error_code: str | None = None
+    upstream_status_code: int | None = None
+    upstream_status_msg: str | None = None
 
     @computed_field
     @property
