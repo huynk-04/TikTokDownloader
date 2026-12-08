@@ -13,10 +13,16 @@ class Retry:
 
         async def inner(self, *args, **kwargs):
             finished = kwargs.pop("finished", False)
+            if hasattr(self, "stop_retry"):
+                self.stop_retry = False
             for i in range(self.max_retry):
                 if result := await function(self, *args, **kwargs):
                     return result
-                self.log.warning(_("正在进行第 {index} 次重试").format(index=i + 1))
+                if getattr(self, "stop_retry", False):
+                    if finished:
+                        self.finished = True
+                    return result
+                self.log.warning(f"Retrying request (attempt {i + 1}/{self.max_retry})")
                 await wait()
             if not (result := await function(self, *args, **kwargs)) and finished:
                 self.finished = True

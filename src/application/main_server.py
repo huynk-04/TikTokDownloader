@@ -806,11 +806,13 @@ class APIServer(TikTok):
                 extract,
                 _("参数 unique_id 和 sec_user_id 只能二选一！"),
             )
+        error_info: dict = {}
         if data := await self._get_info_data_tiktok(
             cookie=extract.cookie,
             proxy=extract.proxy,
             unique_id=unique_id,
             sec_user_id=sec_user_id,
+            error_info=error_info,
         ):
             if extract.source:
                 return self.success_response(extract, data)
@@ -818,7 +820,7 @@ class APIServer(TikTok):
                 extract,
                 self._extract_tiktok_creator_summary(data),
             )
-        return self.failed_response(extract)
+        return self.failed_response(extract, **error_info)
 
     @staticmethod
     def _normalize_tiktok_unique_id(raw: str) -> str:
@@ -857,6 +859,7 @@ class APIServer(TikTok):
         tiktok=False,
     ):
         root, params, logger = self.record.run(self.parameter)
+        error_info: dict = {}
         async with logger(root, console=self.console, **params) as record:
             if data := await self._handle_detail(
                 [extract.detail_id],
@@ -866,15 +869,17 @@ class APIServer(TikTok):
                 extract.source,
                 extract.cookie,
                 extract.proxy,
+                error_info=error_info,
             ):
                 return self.success_response(extract, data[0])
-            return self.failed_response(extract)
+            return self.failed_response(extract, **error_info)
 
     async def handle_account(
         self,
         extract: Account | AccountTiktok,
         tiktok=False,
     ):
+        error_info: dict = {}
         if data := await self.deal_account_detail(
             0,
             extract.sec_user_id,
@@ -889,9 +894,21 @@ class APIServer(TikTok):
             tiktok=tiktok,
             cursor=extract.cursor,
             count=extract.count,
+            error_info=error_info,
         ):
             return self.success_response(extract, data)
-        return self.failed_response(extract)
+        return self.failed_response(extract, **error_info)
+
+    @staticmethod
+    def _sanitize_params(extract) -> dict | None:
+        if extract is None:
+            return None
+        params = extract.model_dump()
+        if params.get("proxy"):
+            params["proxy"] = mask_proxy_url(params["proxy"])
+        if params.get("cookie"):
+            params["cookie"] = "***"
+        return params
 
     @staticmethod
     def success_response(
@@ -902,18 +919,24 @@ class APIServer(TikTok):
         return DataResponse(
             message=message or _("获取数据成功！"),
             data=data,
-            params=extract.model_dump(),
+            params=APIServer._sanitize_params(extract),
         )
 
     @staticmethod
     def failed_response(
         extract,
         message: str = None,
+        error_code: str | None = None,
+        upstream_status_code: int | None = None,
+        upstream_status_msg: str | None = None,
     ):
         return DataResponse(
             message=message or _("获取数据失败！"),
             data=None,
-            params=extract.model_dump(),
+            params=APIServer._sanitize_params(extract),
+            error_code=error_code,
+            upstream_status_code=upstream_status_code,
+            upstream_status_msg=upstream_status_msg,
         )
 
     @staticmethod

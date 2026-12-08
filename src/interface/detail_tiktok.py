@@ -58,6 +58,37 @@ class DetailTikTok(APITikTok):
             **kwargs,
         )
 
+    @staticmethod
+    def _extract_item_struct(data_dict: object) -> dict | None:
+        if (
+            isinstance(data_dict, dict)
+            and isinstance((item_info := data_dict.get("itemInfo")), dict)
+            and (item := item_info.get("itemStruct"))
+        ):
+            return item
+        return None
+
+    def _classify_empty_response(self, data_dict: object) -> bool:
+        if not isinstance(data_dict, dict):
+            self.record_error("rate_limited")
+            return False
+        status_code, status_msg = self.extract_tiktok_status(data_dict)
+        error_code = self.classify_tiktok_status(
+            status_code,
+            not_found_codes=self.ITEM_NOT_FOUND_CODES,
+            private_codes=self.ITEM_PRIVATE_CODES,
+        )
+        terminal = error_code in self.TERMINAL_ERROR_CODES
+        self.record_error(error_code, status_code, status_msg, terminal=terminal)
+        return terminal
+
+    def _handle_json_response(self, data_dict: object):
+        if self._extract_item_struct(data_dict):
+            self.reset_error_state()
+            return data_dict
+        terminal = self._classify_empty_response(data_dict)
+        return data_dict if terminal else None
+
     def check_response(
         self,
         data_dict: dict,
@@ -68,14 +99,13 @@ class DetailTikTok(APITikTok):
         *args,
         **kwargs,
     ):
-        try:
-            if not (d := data_dict["itemInfo"]["itemStruct"]):
-                self.log.info(error_text)
-            else:
-                self.response = d
-        except KeyError:
-            self.log.error(
-                _("数据解析失败，请告知作者处理: {data}").format(data=data_dict)
+        if item := self._extract_item_struct(data_dict):
+            self.reset_error_state()
+            self.response = item
+        else:
+            self._classify_empty_response(data_dict)
+            self.log.warning(
+                f"Failed to fetch TikTok video detail (error_code={self.last_error_code}, status_code={self.last_upstream_status_code})"
             )
 
 

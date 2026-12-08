@@ -1,3 +1,4 @@
+import re
 from ssl import SSLError
 from time import time
 from typing import TYPE_CHECKING, Callable, Coroutine, Type, Union
@@ -101,11 +102,60 @@ class API:
         self.response = []
         self.finished = False
         self.text = ""
+        self.last_error_code: str | None = None
+        self.last_upstream_status_code: int | None = None
+        self.last_upstream_status_msg: str | None = None
+        self.stop_retry: bool = False
         self.set_temp_cookie(cookie)
         if not self.proxy and callable(
             next_proxy := getattr(params, "get_next_proxy", None)
         ):
             self.proxy = next_proxy(tiktok=isinstance(self, APITikTok))
+
+    def reset_error_state(self) -> None:
+        self.last_error_code = None
+        self.last_upstream_status_code = None
+        self.last_upstream_status_msg = None
+        self.stop_retry = False
+
+    @staticmethod
+    def _sanitize_status_msg(raw_msg: object) -> str | None:
+        if raw_msg is None:
+            return None
+        text = str(raw_msg).strip()
+        if not text:
+            return None
+        text = re.sub(
+            r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/@\s]+)@",
+            r"\1***@",
+            text,
+        )
+        return text[:200] or None
+
+    def record_error(
+        self,
+        error_code: str | None,
+        upstream_status_code: int | None = None,
+        upstream_status_msg: object = None,
+        *,
+        terminal: bool = False,
+    ) -> None:
+        self.last_error_code = error_code
+        self.last_upstream_status_code = upstream_status_code
+        self.last_upstream_status_msg = self._sanitize_status_msg(upstream_status_msg)
+        if terminal:
+            self.stop_retry = True
+            self.finished = True
+
+    def get_error_info(self) -> dict:
+        return {
+            "error_code": self.last_error_code,
+            "upstream_status_code": self.last_upstream_status_code,
+            "upstream_status_msg": self.last_upstream_status_msg,
+        }
+
+    def _handle_json_response(self, data_dict: object):
+        return data_dict
 
     def set_temp_cookie(self, cookie: str = ""):
         if cookie:
@@ -208,7 +258,7 @@ class API:
                 data, data_key, error_text, cursor, has_more, *args, **kwargs
             )
         else:
-            self.log.warning(_("获取{self_text}数据失败").format(self_text=self.text))
+            self.log.warning(f"Failed to fetch {self.text} data")
 
     async def run_batch(
         self,
@@ -266,9 +316,7 @@ class API:
                 self.append_response(d)
                 self.finished = not data_dict[has_more]
         except KeyError:
-            self.log.error(
-                _("数据解析失败，请告知作者处理: {data}").format(data=data_dict)
-            )
+            self.log.error(f"Failed to parse response data: {data_dict}")
             self.finished = True
 
     def set_referer(self, url: str = None) -> None:
@@ -449,7 +497,8 @@ class API:
         # if response.status_code != 200:
         #     self.log.error(f"请求 {url} 失败，响应码 {response.status_code}")
         #     return
-        return response.json()
+        data = response.json()
+        return self._handle_json_response(data)
 
     def __record_request_messages(
         self,
@@ -484,11 +533,7 @@ class API:
     def summary_works(
         self,
     ) -> None:
-        self.log.info(
-            _("共获取到 {count} 个{text}").format(
-                count=len(self.response), text=self.text
-            )
-        )
+        self.log.info(f"Fetched {len(self.response)} {self.text} item(s)")
 
     @classmethod
     def init_progress_object(
@@ -541,6 +586,12 @@ class APITikTok(API):
     domain = "https://www.tiktok.com/"
     short_domain = ""
     referer = f"{domain}explore"
+    TERMINAL_ERROR_CODES = frozenset({"not_found", "private_or_unavailable"})
+    USER_NOT_FOUND_CODES = frozenset({10202, 10221})
+    USER_PRIVATE_CODES = frozenset({10222, 10223})
+    ITEM_NOT_FOUND_CODES = frozenset({10204, 10217, 10202, 10221})
+    ITEM_PRIVATE_CODES = frozenset({10216, 10222, 10231})
+    RATE_LIMIT_STATUS_CODES = frozenset({10000, 10201, 2483})
     params = {
         "WebIdLastTime": int(time()),
         "aid": "1988",
@@ -591,6 +642,38 @@ class APITikTok(API):
         self.impersonate = params.impersonate_tiktok
         self.user_agent_tiktok = params.user_agent_tiktok
         self.set_temp_cookie(cookie)
+
+    @staticmethod
+    def extract_tiktok_status(data_dict: dict) -> tuple[int | None, str | None]:
+        raw_code = data_dict.get("statusCode")
+        if raw_code is None:
+            raw_code = data_dict.get("status_code")
+        status_code: int | None = None
+        if raw_code is not None and not isinstance(raw_code, bool):
+            try:
+                status_code = int(raw_code)
+            except (TypeError, ValueError):
+                status_code = None
+        raw_msg = data_dict.get("statusMsg")
+        if raw_msg is None:
+            raw_msg = data_dict.get("status_msg")
+        return status_code, API._sanitize_status_msg(raw_msg)
+
+    @classmethod
+    def classify_tiktok_status(
+        cls,
+        status_code: int | None,
+        *,
+        not_found_codes: frozenset[int],
+        private_codes: frozenset[int],
+    ) -> str:
+        if status_code in not_found_codes:
+            return "not_found"
+        if status_code in private_codes:
+            return "private_or_unavailable"
+        if status_code in cls.RATE_LIMIT_STATUS_CODES or status_code in (None, 0):
+            return "rate_limited"
+        return "upstream_error"
 
     async def request_data(
         self,

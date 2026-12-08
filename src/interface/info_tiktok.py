@@ -44,20 +44,49 @@ class InfoTikTok(APITikTok):
             "",
         )
 
+    @staticmethod
+    def _has_valid_user_info(data_dict: object) -> bool:
+        return (
+            isinstance(data_dict, dict)
+            and isinstance((d := data_dict.get("userInfo")), dict)
+            and bool(d.get("user"))
+        )
+
+    def _classify_empty_response(self, data_dict: object) -> bool:
+        if not isinstance(data_dict, dict):
+            self.record_error("rate_limited")
+            return False
+        status_code, status_msg = self.extract_tiktok_status(data_dict)
+        error_code = self.classify_tiktok_status(
+            status_code,
+            not_found_codes=self.USER_NOT_FOUND_CODES,
+            private_codes=self.USER_PRIVATE_CODES,
+        )
+        terminal = error_code in self.TERMINAL_ERROR_CODES
+        self.record_error(error_code, status_code, status_msg, terminal=terminal)
+        return terminal
+
+    def _handle_json_response(self, data_dict: object):
+        if self._has_valid_user_info(data_dict):
+            self.reset_error_state()
+            return data_dict
+        terminal = self._classify_empty_response(data_dict)
+        return data_dict if terminal else None
+
     def check_response(
         self,
         data_dict: dict,
         *args,
         **kwargs,
     ):
-        if (
-            (d := data_dict.get("userInfo"))
-            and isinstance(d, dict)
-            and d.get("user")
-        ):
-            self.append_response(d)
+        if self._has_valid_user_info(data_dict):
+            self.reset_error_state()
+            self.append_response(data_dict["userInfo"])
         else:
-            self.log.warning(_("获取{text}失败").format(text=self.text))
+            self._classify_empty_response(data_dict)
+            self.log.warning(
+                f"Failed to fetch TikTok user info (error_code={self.last_error_code}, status_code={self.last_upstream_status_code})"
+            )
 
     def append_response(
         self,
