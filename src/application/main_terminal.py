@@ -1368,6 +1368,7 @@ class TikTok:
         proxy: str = None,
         source: bool = False,
         api: bool = False,
+        error_info: dict | None = None,
         **kwargs,
     ) -> list | dict | None:
         client = CommentTikTok(
@@ -1379,6 +1380,8 @@ class TikTok:
         )
         data = await client.run()
         if not client.has_valid_response:
+            if error_info is not None:
+                error_info.update(client.get_error_info())
             return None if api else []
         if source:
             return client.build_source_payload() if api else data

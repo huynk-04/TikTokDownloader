@@ -305,7 +305,9 @@ class TestTikTokErrorClassification(unittest.IsolatedAsyncioTestCase):
 
     async def test_tiktok_account_not_found_and_private_stop_retry(self):
         for code, expected_error in (
+            (10201, "not_found"),
             (10202, "not_found"),
+            (100002, "not_found"),
             (10222, "private_or_unavailable"),
         ):
             pool = ProxySessionPool(max_size=4, idle_ttl=60.0, timeout=5)
@@ -333,6 +335,62 @@ class TestTikTokErrorClassification(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(body["error_code"], expected_error)
             self.assertEqual(body["upstream_status_code"], code)
             fake_session.get.assert_awaited_once()
+
+    async def test_tiktok_account_login_required(self):
+        pool = ProxySessionPool(max_size=4, idle_ttl=60.0, timeout=5)
+        server = _make_api_server(_make_fake_params(pool=pool, max_retry=2))
+        fake_session = SimpleNamespace(
+            get=AsyncMock(
+                return_value=_make_http_response(
+                    {"statusCode": 2483, "statusMsg": "login required"}
+                )
+            ),
+            close=AsyncMock(),
+        )
+        with (
+            patch.dict(os.environ, {"TTD_WAIT_AVG": "0"}),
+            patch.object(pool, "acquire", AsyncMock(return_value=fake_session)),
+        ):
+            status_code, body = await _post_json(
+                server.server,
+                "/tiktok/account",
+                {"sec_user_id": "MS4wLjABAAAA_test", "proxy": "http://req-proxy:8080"},
+            )
+
+        self.assertEqual(status_code, 200)
+        self.assertIsNone(body["data"])
+        self.assertEqual(body["error_code"], "login_required")
+        self.assertEqual(body["upstream_status_code"], 2483)
+
+    async def test_tiktok_comment_not_found_and_private(self):
+        for code, expected_error, msg in (
+            (10204, "not_found", "item not found"),
+            (10216, "private_or_unavailable", "item private"),
+        ):
+            pool = ProxySessionPool(max_size=4, idle_ttl=60.0, timeout=5)
+            server = _make_api_server(_make_fake_params(pool=pool, max_retry=2))
+            fake_session = SimpleNamespace(
+                get=AsyncMock(
+                    return_value=_make_http_response(
+                        {"status_code": code, "status_msg": msg}
+                    )
+                ),
+                close=AsyncMock(),
+            )
+            with (
+                patch.dict(os.environ, {"TTD_WAIT_AVG": "0"}),
+                patch.object(pool, "acquire", AsyncMock(return_value=fake_session)),
+            ):
+                status_code, body = await _post_json(
+                    server.server,
+                    "/tiktok/comment",
+                    {"detail_id": "7588888888888888888", "proxy": "http://req-proxy:8080"},
+                )
+
+            self.assertEqual(status_code, 200)
+            self.assertIsNone(body["data"])
+            self.assertEqual(body["error_code"], expected_error)
+            self.assertEqual(body["upstream_status_code"], code)
 
     async def test_tiktok_info_success_keeps_error_fields_none(self):
         pool = ProxySessionPool(max_size=4, idle_ttl=60.0, timeout=5)

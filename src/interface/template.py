@@ -587,11 +587,12 @@ class APITikTok(API):
     short_domain = ""
     referer = f"{domain}explore"
     TERMINAL_ERROR_CODES = frozenset({"not_found", "private_or_unavailable"})
-    USER_NOT_FOUND_CODES = frozenset({10202, 10221})
+    USER_NOT_FOUND_CODES = frozenset({10201, 10202, 10221, 100002, 19881007})
     USER_PRIVATE_CODES = frozenset({10222, 10223})
     ITEM_NOT_FOUND_CODES = frozenset({10204, 10217, 10202, 10221})
     ITEM_PRIVATE_CODES = frozenset({10216, 10222, 10231})
-    RATE_LIMIT_STATUS_CODES = frozenset({10000, 10201, 2483})
+    LOGIN_REQUIRED_CODES = frozenset({2483})
+    RATE_LIMIT_STATUS_CODES = frozenset({10000})
     params = {
         "WebIdLastTime": int(time()),
         "aid": "1988",
@@ -671,6 +672,8 @@ class APITikTok(API):
             return "not_found"
         if status_code in private_codes:
             return "private_or_unavailable"
+        if status_code in cls.LOGIN_REQUIRED_CODES:
+            return "login_required"
         if status_code in cls.RATE_LIMIT_STATUS_CODES or status_code in (None, 0):
             return "rate_limited"
         return "upstream_error"
