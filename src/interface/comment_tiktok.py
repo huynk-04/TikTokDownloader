@@ -62,11 +62,25 @@ class CommentTikTok(Comment, APITikTok):
             self.log.error(
                 _("数据解析失败，请告知作者处理: {data}").format(data=data_dict)
             )
+            if not self.last_error_code:
+                self.record_error("upstream_error")
             self.finished = True
             return
 
         status_code = data_dict.get("status_code")
         if status_code not in (None, 0):
+            parsed_code, status_msg = self.extract_tiktok_status(data_dict)
+            error_code = self.classify_tiktok_status(
+                parsed_code,
+                not_found_codes=self.ITEM_NOT_FOUND_CODES,
+                private_codes=self.ITEM_PRIVATE_CODES,
+            )
+            self.record_error(
+                error_code,
+                parsed_code,
+                status_msg,
+                terminal=error_code in self.TERMINAL_ERROR_CODES,
+            )
             self.log.warning(
                 _("TikTok 接口返回异常状态码: {code}, data={data}").format(
                     code=status_code,
@@ -83,6 +97,8 @@ class CommentTikTok(Comment, APITikTok):
             self.log.error(
                 _("数据解析失败，请告知作者处理: {data}").format(data=data_dict)
             )
+            if not self.last_error_code:
+                self.record_error("upstream_error")
             self.finished = True
             return
 

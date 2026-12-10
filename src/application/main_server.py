@@ -725,6 +725,7 @@ class APIServer(TikTok):
         async def handle_comment_tiktok(
             extract: Comment, token: str = Depends(token_dependency)
         ):
+            error_info: dict = {}
             data = await self.comment_handle_single_tiktok(
                 extract.detail_id,
                 cookie=extract.cookie,
@@ -736,10 +737,11 @@ class APIServer(TikTok):
                 count=extract.count,
                 count_reply=extract.count_reply,
                 reply=extract.reply,
+                error_info=error_info,
             )
             if data is not None:
                 return self.success_response(extract, data)
-            return self.failed_response(extract)
+            return self.failed_response(extract, **error_info)
 
         @self.server.post(
             "/tiktok/reply",
