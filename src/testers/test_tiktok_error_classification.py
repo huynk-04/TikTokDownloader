@@ -86,7 +86,11 @@ def _make_fake_params(
         user_agent="UA",
         user_agent_tiktok="UA",
         date_format="%Y-%m-%d %H:%M:%S",
-        CLEANER=SimpleNamespace(filter_name=lambda n, d="Data": n or d),
+        CLEANER=SimpleNamespace(
+            filter_name=lambda n, default="Data": n or default,
+            filter=lambda s: s,
+            clear_spaces=lambda s: s,
+        ),
         download=False,
         original_quality=False,
         proxy_pool=pool or ProxySessionPool(max_size=4, idle_ttl=60.0, timeout=5),
@@ -108,11 +112,16 @@ def _make_api_server(fake_params) -> APIServer:
 
 
 class _NoopRecordLogger:
+    field_keys: list[str] = []
+
     def __init__(self, *args, **kwargs):
         pass
 
     async def __aenter__(self):
         return self
+
+    async def save(self, *args, **kwargs):
+        pass
 
     async def __aexit__(self, exc_type, exc, tb):
         return False
@@ -501,6 +510,262 @@ class TestTikTokErrorClassification(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(body_net["error_code"], "upstream_error")
         self.assertIsNone(body_net["upstream_status_msg"])
         self.assertNotIn("secretpass", json.dumps(body_net))
+
+    async def _post_tiktok_endpoint(
+        self,
+        path: str,
+        request_payload: dict,
+        upstream_payload: dict,
+        *,
+        max_retry: int = 2,
+    ) -> tuple[int, dict, AsyncMock]:
+        pool = ProxySessionPool(max_size=4, idle_ttl=60.0, timeout=5)
+        server = _make_api_server(_make_fake_params(pool=pool, max_retry=max_retry))
+        fake_session = SimpleNamespace(
+            get=AsyncMock(return_value=_make_http_response(upstream_payload)),
+            close=AsyncMock(),
+        )
+        with (
+            patch.dict(os.environ, {"TTD_WAIT_AVG": "0"}),
+            patch.object(pool, "acquire", AsyncMock(return_value=fake_session)),
+            patch.object(RecordManager, "run", return_value=(None, {}, _NoopRecordLogger)),
+        ):
+            status_code, body = await _post_json(server.server, path, request_payload)
+        return status_code, body, fake_session.get
+
+    async def test_tiktok_detail_rejects_empty_stub_item_struct(self):
+        for create_time in (0, "0"):
+            for source_flag in (False, True):
+                stub_payload = {
+                    "statusCode": 0,
+                    "statusMsg": "",
+                    "itemInfo": {
+                        "itemStruct": {
+                            "id": "7718558345510063380",
+                            "createTime": create_time,
+                            "desc": "",
+                            "author": {},
+                            "stats": {},
+                            "statsV2": {},
+                            "video": {},
+                            "music": {},
+                        }
+                    },
+                }
+                status_code, body, get_mock = await self._post_tiktok_endpoint(
+                    "/tiktok/detail",
+                    {
+                        "detail_id": "7718558345510063380",
+                        "source": source_flag,
+                        "proxy": "http://req-proxy:8080",
+                    },
+                    stub_payload,
+                )
+                self.assertEqual(status_code, 200)
+                self.assertIsNone(body["data"])
+                self.assertEqual(body["error_code"], "upstream_error")
+                self.assertEqual(body["upstream_status_code"], 0)
+                self.assertEqual(get_mock.await_count, 3)
+
+    async def test_tiktok_detail_rejects_stub_with_positive_create_time_but_empty_core_fields(self):
+        stub_payload = {
+            "statusCode": 0,
+            "itemInfo": {
+                "itemStruct": {
+                    "id": "7718558345510063380",
+                    "createTime": 1710000000,
+                    "desc": "   ",
+                    "author": None,
+                    "stats": {},
+                    "video": {},
+                    "imagePost": None,
+                }
+            },
+        }
+        status_code, body, _ = await self._post_tiktok_endpoint(
+            "/tiktok/detail",
+            {"detail_id": "7718558345510063380", "proxy": "http://req-proxy:8080"},
+            stub_payload,
+        )
+        self.assertEqual(status_code, 200)
+        self.assertIsNone(body["data"])
+        self.assertEqual(body["error_code"], "upstream_error")
+
+    async def test_tiktok_detail_rejects_item_struct_when_status_code_nonzero(self):
+        stub_item = {
+            "id": "7718558345510063380",
+            "createTime": 1710000000,
+            "desc": "stub",
+            "author": {"uniqueId": "u1", "id": "1"},
+            "stats": {"playCount": 1},
+            "video": {"id": "v1", "playAddr": "https://example.com/v.mp4"},
+        }
+        for code, expected_error, expected_calls in (
+            (10204, "not_found", 1),
+            (10217, "not_found", 1),
+            (10216, "private_or_unavailable", 1),
+            (10222, "private_or_unavailable", 1),
+            (10223, "private_or_unavailable", 1),
+            (10229, "private_or_unavailable", 1),
+            (10231, "private_or_unavailable", 1),
+            (2483, "login_required", 3),
+        ):
+            status_code, body, get_mock = await self._post_tiktok_endpoint(
+                "/tiktok/detail",
+                {"detail_id": "7718558345510063380", "proxy": "http://req-proxy:8080"},
+                {
+                    "statusCode": code,
+                    "statusMsg": f"error_{code}",
+                    "itemInfo": {"itemStruct": stub_item},
+                },
+            )
+            self.assertEqual(status_code, 200)
+            self.assertIsNone(body["data"])
+            self.assertEqual(body["error_code"], expected_error)
+            self.assertEqual(body["upstream_status_code"], code)
+            self.assertEqual(body["upstream_status_msg"], f"error_{code}")
+            self.assertEqual(get_mock.await_count, expected_calls)
+
+    async def test_tiktok_detail_rejects_filter_detail(self):
+        payload = {
+            "statusCode": 0,
+            "filter_detail": {
+                "notice": "Video is private",
+                "filter_reason": "private",
+            },
+            "itemInfo": {
+                "itemStruct": {
+                    "id": "7718558345510063380",
+                    "createTime": 0,
+                }
+            },
+        }
+        status_code, body, get_mock = await self._post_tiktok_endpoint(
+            "/tiktok/detail",
+            {"detail_id": "7718558345510063380", "proxy": "http://req-proxy:8080"},
+            payload,
+        )
+        self.assertEqual(status_code, 200)
+        self.assertIsNone(body["data"])
+        self.assertEqual(body["error_code"], "private_or_unavailable")
+        self.assertEqual(body["upstream_status_msg"], "Video is private")
+        get_mock.assert_awaited_once()
+
+    async def test_tiktok_detail_accepts_valid_video_and_image_post(self):
+        valid_video = {
+            "statusCode": 0,
+            "itemInfo": {
+                "itemStruct": {
+                    "id": "7718558345510063380",
+                    "createTime": 1710000000,
+                    "desc": "Valid video",
+                    "author": {
+                        "id": "1001",
+                        "uniqueId": "creator1",
+                        "nickname": "Creator 1",
+                        "secUid": "sec_1001",
+                    },
+                    "stats": {
+                        "playCount": 100,
+                        "diggCount": 10,
+                        "commentCount": 2,
+                        "shareCount": 1,
+                    },
+                    "video": {
+                        "id": "v1",
+                        "duration": 15,
+                        "playAddr": "https://example.com/play.mp4",
+                        "cover": "https://example.com/cover.jpg",
+                    },
+                }
+            },
+        }
+        valid_image_post = {
+            "statusCode": 0,
+            "itemInfo": {
+                "itemStruct": {
+                    "id": "7718558345510063381",
+                    "createTime": 1710000001,
+                    "desc": "Valid photo post",
+                    "author": {
+                        "id": "1002",
+                        "uniqueId": "creator2",
+                    },
+                    "stats": {"playCount": 50},
+                    "imagePost": {
+                        "images": [
+                            {"imageURL": {"urlList": ["https://example.com/1.jpg"]}}
+                        ]
+                    },
+                }
+            },
+        }
+        for payload in (valid_video, valid_image_post):
+            for source_flag in (True, False):
+                if not source_flag and "imagePost" in payload["itemInfo"]["itemStruct"]:
+                    continue
+                status_code, body, _ = await self._post_tiktok_endpoint(
+                    "/tiktok/detail",
+                    {
+                        "detail_id": payload["itemInfo"]["itemStruct"]["id"],
+                        "source": source_flag,
+                        "proxy": "http://req-proxy:8080",
+                    },
+                    payload,
+                )
+                self.assertEqual(status_code, 200)
+                self.assertIsNotNone(body["data"])
+                self.assertIsNone(body["error_code"])
+
+    async def test_tiktok_info_rejects_stub_user_missing_unique_id(self):
+        for user_stub in (
+            {"id": "12345", "uniqueId": None, "nickname": ""},
+            {"id": "12345", "uniqueId": "", "nickname": "NoHandle"},
+            {"nickname": "EmptyStub"},
+        ):
+            status_code, body, get_mock = await self._post_tiktok_endpoint(
+                "/tiktok/info",
+                {"unique_id": "target_user", "proxy": "http://req-proxy:8080"},
+                {
+                    "statusCode": 0,
+                    "statusMsg": "",
+                    "userInfo": {
+                        "user": user_stub,
+                        "stats": {"followerCount": 0},
+                    },
+                },
+            )
+            self.assertEqual(status_code, 200)
+            self.assertIsNone(body["data"])
+            self.assertEqual(body["error_code"], "upstream_error")
+            self.assertEqual(body["upstream_status_code"], 0)
+            self.assertEqual(get_mock.await_count, 3)
+
+    async def test_tiktok_info_rejects_user_when_status_code_nonzero(self):
+        valid_looking_user = {
+            "id": "12345",
+            "uniqueId": "alice",
+            "secUid": "sec_12345",
+        }
+        for code, expected_error in (
+            (10202, "not_found"),
+            (10222, "private_or_unavailable"),
+        ):
+            status_code, body, get_mock = await self._post_tiktok_endpoint(
+                "/tiktok/info",
+                {"unique_id": "alice", "proxy": "http://req-proxy:8080"},
+                {
+                    "statusCode": code,
+                    "statusMsg": f"user_err_{code}",
+                    "userInfo": {"user": valid_looking_user},
+                },
+            )
+            self.assertEqual(status_code, 200)
+            self.assertIsNone(body["data"])
+            self.assertEqual(body["error_code"], expected_error)
+            self.assertEqual(body["upstream_status_code"], code)
+            self.assertEqual(body["upstream_status_msg"], f"user_err_{code}")
+            get_mock.assert_awaited_once()
 
 
 if __name__ == "__main__":
