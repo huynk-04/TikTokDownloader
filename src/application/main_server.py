@@ -835,16 +835,16 @@ class APIServer(TikTok):
 
     @staticmethod
     def _extract_tiktok_creator_summary(info: dict) -> dict:
-        user = info.get("user", {})
+        user = info.get("user") or {}
         stats = info.get("statsV2") or info.get("stats") or {}
         return {
-            "unique_id": user.get("uniqueId", ""),
-            "nickname": user.get("nickname", ""),
-            "uid": user.get("id", ""),
-            "sec_uid": user.get("secUid", ""),
-            "bio": user.get("signature", ""),
-            "verified": user.get("verified", False),
-            "private_account": user.get("privateAccount", False),
+            "unique_id": user.get("uniqueId") or "",
+            "nickname": user.get("nickname") or "",
+            "uid": user.get("id") or "",
+            "sec_uid": user.get("secUid") or "",
+            "bio": user.get("signature") or "",
+            "verified": bool(user.get("verified", False)),
+            "private_account": bool(user.get("privateAccount", False)),
             "follower_count": int(stats.get("followerCount", 0) or 0),
             "following_count": int(stats.get("followingCount", 0) or 0),
             "heart_count": int(
